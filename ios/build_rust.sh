@@ -14,7 +14,11 @@ fi
 ROOT="$(cd "$SRCROOT/.." && pwd)"
 cd "$ROOT"
 
-export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+# Prefer the rustup proxies: rustup-init installs them into ~/.cargo/bin and
+# Homebrew's rustup keeps them in opt/rustup/bin. Plain /usr/local/bin may hold
+# a non-rustup Homebrew `rust` without the iOS std crates, so keep it last.
+export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/usr/local/opt/rustup/bin:$PATH"
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 # The Xcode project links against ios/Libs/<platform>/libkyulang.a, so keep
 # cargo's output inside this repository even if the user set CARGO_TARGET_DIR.
 export CARGO_TARGET_DIR="$ROOT/target"
@@ -47,10 +51,6 @@ for TARGET in "${TARGETS[@]}"; do
     exit 1
   fi
   echo "note: building kyu for $TARGET (release)"
-  echo "debug: HOME=$HOME RUSTUP_HOME=${RUSTUP_HOME:-<unset>} CARGO_HOME=${CARGO_HOME:-<unset>}"
-  echo "debug: cargo=$(command -v cargo) rustc=$(command -v rustc) rustup=$(command -v rustup)"
-  rustup show 2>&1 | sed 's/^/debug: rustup: /'
-  rustup target list --installed 2>&1 | sed 's/^/debug: target: /'
   cargo build --lib --release --no-default-features --features mobile --target "$TARGET"
 done
 

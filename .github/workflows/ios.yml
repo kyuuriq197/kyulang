@@ -14,23 +14,12 @@ jobs:
         run: xcodebuild -version
       - name: Validate Xcode project wiring
         run: python3 ios/check_project.py
+      - name: Install Rust iOS targets
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
       - name: Run Core tests
         run: |
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
           cargo test
           cargo test --no-default-features --features mobile
-      - name: Debug Rust environment
-        run: |
-          uname -m
-          which -a cargo rustc rustup || true
-          cargo --version
-          rustc --version
-          rustup --version
-          rustup show
-          rustup target list --installed
-          ls -la ~/.rustup/toolchains/*/lib/rustlib/ || true
-          ls -la /usr/local/bin/cargo /usr/local/bin/rustc /usr/local/bin/rustup 2>&1 || true
-          bash ios/build_rust.sh
       - name: Build iOS Simulator app
         run: >-
           xcodebuild
@@ -47,6 +36,8 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+      - name: Install Rust iOS target
+        run: rustup target add aarch64-apple-ios
       - name: Build unsigned iOS device app
         run: >-
           xcodebuild
