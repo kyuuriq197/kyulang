@@ -19,6 +19,18 @@ jobs:
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
           cargo test
           cargo test --no-default-features --features mobile
+      - name: Debug Rust environment
+        run: |
+          uname -m
+          which -a cargo rustc rustup || true
+          cargo --version
+          rustc --version
+          rustup --version
+          rustup show
+          rustup target list --installed
+          ls -la ~/.rustup/toolchains/*/lib/rustlib/ || true
+          ls -la /usr/local/bin/cargo /usr/local/bin/rustc /usr/local/bin/rustup 2>&1 || true
+          bash ios/build_rust.sh
       - name: Build iOS Simulator app
         run: >-
           xcodebuild

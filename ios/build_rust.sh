@@ -47,6 +47,10 @@ for TARGET in "${TARGETS[@]}"; do
     exit 1
   fi
   echo "note: building kyu for $TARGET (release)"
+  echo "debug: HOME=$HOME RUSTUP_HOME=${RUSTUP_HOME:-<unset>} CARGO_HOME=${CARGO_HOME:-<unset>}"
+  echo "debug: cargo=$(command -v cargo) rustc=$(command -v rustc) rustup=$(command -v rustup)"
+  rustup show 2>&1 | sed 's/^/debug: rustup: /'
+  rustup target list --installed 2>&1 | sed 's/^/debug: target: /'
   cargo build --lib --release --no-default-features --features mobile --target "$TARGET"
 done
 
