@@ -5,3 +5,5 @@
 *.xcscheme text eol=lf
 *.h text eol=lf
 *.plist text eol=lf
+*.py text eol=lf
+*.yml text eol=lf

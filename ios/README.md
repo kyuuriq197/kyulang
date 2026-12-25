@@ -68,6 +68,30 @@ bash ios/build_rust.sh                                   # симулятор (a
 PLATFORM_NAME=iphoneos bash ios/build_rust.sh            # устройство (arm64)
 ```
 
+## Сборка в GitHub Actions
+
+Workflow `.github/workflows/ios.yml` запускается на каждый push в `main` и
+вручную (**Actions → iOS → Run workflow**) на Intel-раннере `macos-15-intel`
+(там есть Xcode и обе платформы iOS SDK):
+
+1. **Check Xcode availability** — версии Xcode, SDK и Rust.
+2. **Validate Xcode project wiring** — `plutil -lint` для `Info.plist`,
+   `python3 ios/check_project.py` (сверяет `project.pbxproj`, схему, C ABI,
+   коды кнопок и `build_rust.sh`) и `xcodebuild -list`.
+3. **Run Core tests** — `cargo test` (десктоп), `cargo test --no-default-features
+   --features mobile` и `cargo clippy --all-targets -- -D warnings`.
+4. **Build iOS Simulator app** — `xcodebuild` для универсального симулятора
+   (arm64 + x86_64), Rust-ядро собирается build phase через `build_rust.sh`.
+5. **Build iOS device app (unsigned)** — `xcodebuild -sdk iphoneos` без подписи.
+6. В артефакт `kyu-doom-ios` попадают `KyuDoom-simulator.zip` (готовый
+   `.app` для симулятора) и логи сборки.
+
+Проверить связи проекта локально (работает на любой ОС с Python 3):
+
+```bash
+python3 ios/check_project.py
+```
+
 ## Управление
 
 Телефон держи горизонтально (портрет заблокирован в `Info.plist`).
@@ -116,11 +140,15 @@ PLATFORM_NAME=iphoneos bash ios/build_rust.sh            # устройство 
 
 ## Проверено без Mac
 
-- `cargo test --features mobile` — 6 тестов мобильного моста, включая запуск
-  настоящего `doom.kyu` через C ABI с подачей `W`/`Space` и проверкой кадров.
+- `cargo test --no-default-features --features mobile` — 6 тестов мобильного
+  моста, включая запуск настоящего `doom.kyu` через C ABI с подачей `W`/`Space`
+  и проверкой кадров.
 - `cargo check --lib --no-default-features --features mobile` для
   `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`.
 - `cargo build --lib --release --no-default-features --features mobile --target ...`
   для всех трёх целей — статические библиотеки собираются, в `libkyulang.a`
-  для устройства присутствуют все символы `kyu_app_*` (Xcode-проект и
-  Swift-код нужно собирать уже на Mac).
+  для устройства присутствуют все символы `kyu_app_*`.
+- `python3 ios/check_project.py` — статическая проверка связей Xcode-проекта.
+- Полная сборка Swift-кода и Xcode-проекта идёт в GitHub Actions
+  (`.github/workflows/ios.yml`, раннер `macos-15-intel`) — смотри лог
+  workflow **iOS** и артефакт `kyu-doom-ios`.

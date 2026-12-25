@@ -12,29 +12,43 @@ concurrency:
 
 jobs:
   ios:
-    name: Rust + Xcode build
-    runs-on: macos-latest
+    name: iOS build (Intel Mac)
+    # Intel runner: Rust cross-compiles for device (arm64) and simulator
+    # (arm64 + x86_64) and lipo produces one universal library for the simulator.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Show toolchain
+      - name: Check Xcode availability
         run: |
+          set -euo pipefail
+          uname -m
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphonesimulator --show-sdk-path
           rustc --version
           cargo --version
-          xcodebuild -version
-          xcrun simctl list devices available | head -20
 
-      - name: Add Rust iOS targets
-        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-
-      - name: Rust tests (desktop + mobile bridge)
+      - name: Validate Xcode project wiring
         run: |
+          set -euo pipefail
+          plutil -lint ios/KyuDoom/Info.plist
+          python3 ios/check_project.py
+          xcodebuild -list -project ios/KyuDoom.xcodeproj
+
+      - name: Run Core tests
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
           cargo test
           cargo test --no-default-features --features mobile
+          rustup component add clippy
+          cargo clippy --all-targets -- -D warnings
 
-      - name: Build KyuDoom for iOS Simulator
+      - name: Build iOS Simulator app
         run: |
           set -o pipefail
           xcodebuild \
@@ -44,10 +58,11 @@ jobs:
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/DerivedData \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             build 2>&1 | tee build-simulator.log
 
-      - name: Build KyuDoom for iOS device (unsigned)
+      - name: Build iOS device app (unsigned)
         run: |
           set -o pipefail
           xcodebuild \
@@ -60,12 +75,24 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             build 2>&1 | tee build-device.log
 
-      - name: Upload build logs
+      - name: Package artifacts
+        if: success()
+        run: |
+          set -euo pipefail
+          mkdir -p build/artifacts
+          ditto -c -k --sequesterRsrc --keepParent \
+            build/DerivedData/Build/Products/Debug-iphonesimulator/KyuDoom.app \
+            build/artifacts/KyuDoom-simulator.zip
+          lipo -info ios/Libs/iphonesimulator/libkyulang.a
+          lipo -info ios/Libs/iphoneos/libkyulang.a
+
+      - name: Upload artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: xcodebuild-logs
+          name: kyu-doom-ios
           path: |
+            build/artifacts/KyuDoom-simulator.zip
             build-simulator.log
             build-device.log
           if-no-files-found: ignore
