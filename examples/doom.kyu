@@ -1,0 +1,1764 @@
+// kyu DOOM - a small raycasting shooter written in kyu.
+//
+//   W / S / Up / Down   walk forward / back
+//   A / D               strafe left / right
+//   Left / Right / Q/E  turn
+//   Shift               run
+//   Space or F          fire
+//   1 / 2               pistol / shotgun
+//   R                   restart level (or restart the game after death / victory)
+//   Esc                 quit (closing the window works too)
+//
+// Kill every foe on a level to open the green portal, then step into it.
+// Survive all three levels to win.
+
+// ---------------------------------------------------------------------------
+// Constants and global state
+// ---------------------------------------------------------------------------
+
+let W = 320;
+let H = 200;
+let VIEW_H = 168;
+let HUD_Y = 168;
+let HORIZON = 84;
+let LEVELS = 3;
+let PLANE_LEN = W / (2 * VIEW_H);
+let WALL_BLOCK = 2048;
+let SHADE_STRIDE = 256;
+let SHADE_F = [0.14, 0.24, 0.36, 0.49, 0.62, 0.76, 0.89, 1.0];
+let FLOOR_BASE = 0x7a6650;
+let CEIL_BASE = 0x46546e;
+
+// Built once at startup from the ASCII art further down.
+let WALL_TEX = [];
+let ENEMY_TEX = [];
+let PICKUP_TEX = [];
+let FIRE_TEX = [];
+let PORTAL_TEX = [];
+let PISTOL_PIX = [];
+let SHOTGUN_PIX = [];
+let MUZZLE_PIX = [];
+
+// Per-row floor/ceiling shading bands.
+let FLOOR_COL = [];
+let CEIL_COL = [];
+let FLOOR_LO = [];
+let FLOOR_HI = [];
+let CEIL_LO = [];
+let CEIL_HI = [];
+let ZBUF = [];
+
+// Enemy tuning: imp, zombie, brute.
+let ENEMY_HP = [60, 40, 140];
+let ENEMY_SPEED = [1.55, 1.15, 1.05];
+let ENEMY_H = [0.85, 0.85, 1.10];
+let ENEMY_HIT_R = [0.30, 0.30, 0.40];
+
+// Current level.
+let LEVEL = 0;
+let grid = [];
+let map_w = 0;
+let map_h = 0;
+let exit_x = 0.5;
+let exit_y = 0.5;
+let exit_active = false;
+let foes = 0;
+let enemies = [];
+let pickups = [];
+let fireballs = [];
+
+// Enemies, fireballs, pickups and sprite draw jobs are records:
+//   enemy:    { x, y, kind, hp, state, awake, atk_cd, hurt_t, die_t, phase }
+//             state: 0 alive, 1 dying, 2 corpse.
+//   fireball: { x, y, vx, vy, dmg, kind, life }
+//   pickup:   { x, y, kind }
+//   sprite:   { depth, left, right, top, bottom, tex, level }
+
+// Player.
+let pos_x = 2.5;
+let pos_y = 2.5;
+let ang = 0;
+let dir_x = 1;
+let dir_y = 0;
+let plane_x = 0;
+let plane_y = 1;
+let hp = 100;
+let ammo = 16;
+let has_shotgun = false;
+let weapon = 0;
+let fire_cd = 0;
+let muzzle_t = 0;
+let muzzle_kind = 0;
+let hurt_t = 0;
+let flash_t = 0;
+let notice = "";
+let notice_t = 0;
+let bob_t = 0;
+let game_time = 0;
+let game_state = 0; // 0 playing, 1 dead, 2 victory
+
+// Park-Miller RNG.
+let seed = 123456789;
+
+// ---------------------------------------------------------------------------
+// Palette and ASCII art
+// ---------------------------------------------------------------------------
+
+fn pal(ch) {
+    if ch == "." { return -1; }
+    if ch == "k" { return 0x0b0b10; }
+    if ch == "d" { return 0x1b1d26; }
+    if ch == "G" { return 0x2c303c; }
+    if ch == "g" { return 0x4c5262; }
+    if ch == "s" { return 0x737a8a; }
+    if ch == "S" { return 0xa8b0c0; }
+    if ch == "w" { return 0xf2f2ea; }
+    if ch == "b" { return 0x8a3d28; }
+    if ch == "B" { return 0xba5e3a; }
+    if ch == "n" { return 0x3b1a14; }
+    if ch == "h" { return 0x6e1a1c; }
+    if ch == "H" { return 0xa02a28; }
+    if ch == "r" { return 0xc83c30; }
+    if ch == "R" { return 0xf25a40; }
+    if ch == "q" { return 0x4a1014; }
+    if ch == "p" { return 0xe09098; }
+    if ch == "o" { return 0xd97722; }
+    if ch == "O" { return 0xffbe48; }
+    if ch == "y" { return 0xf5e050; }
+    if ch == "e" { return 0x143a20; }
+    if ch == "E" { return 0x2f8a40; }
+    if ch == "L" { return 0x86ee66; }
+    if ch == "c" { return 0x1f6a78; }
+    if ch == "C" { return 0x5ce0ec; }
+    if ch == "u" { return 0x352a66; }
+    if ch == "U" { return 0x7a5ed2; }
+    if ch == "m" { return 0x5f6b3a; }
+    if ch == "M" { return 0x9aa070; }
+    if ch == "x" { return 0x5a3820; }
+    if ch == "X" { return 0x8a5a30; }
+    if ch == "f" { return 0xf0c090; }
+    if ch == "F" { return 0xd89a68; }
+    if ch == "i" { return 0x8a94a8; }
+    if ch == "I" { return 0xc8d2e0; }
+    return 0;
+}
+
+// Wall textures: 0 brick, 1 stone, 2 tech, 3 hell, 4 metal, 5 slime.
+fn wall_art(id) {
+    if id == 0 {
+        return [
+            "nnnnnnnnnnnnnnnn",
+            "nBBBBBBBnBBBBBBB",
+            "nBbbbbbbnBBbbbbb",
+            "nbbbbbbbnbbbbbbb",
+            "nnnnnnnnnnnnnnnn",
+            "bbbbnBBBBBBBnbbB",
+            "bbbbnBbbbbbbnbbB",
+            "bbbbnbbbbbbbnbbb",
+            "nnnnnnnnnnnnnnnn",
+            "nBBBBBBBnBBBBBBB",
+            "nBbbBbbbnBBbbBbb",
+            "nbbbbbbbnbbbbbbb",
+            "nnnnnnnnnnnnnnnn",
+            "bbbbnBBBBBBBnbbB",
+            "bbbbnBbbbbbbnbbB",
+            "bbbbnbbbbbbbnbbb",
+        ];
+    }
+    if id == 1 {
+        return [
+            "SSSSSSSdSSSSSSSd",
+            "SsssssxdSsssssxd",
+            "SsSssssdSsssssxd",
+            "SsssssxdSssSssxd",
+            "SssssSsdSsssssxd",
+            "SsssssxdSsssssxd",
+            "SsssssxdSsssssxd",
+            "dddddddddddddddd",
+            "SSSSSSSdSSSSSSSd",
+            "SsssssxdSsssssxd",
+            "SssssssdSssssSxd",
+            "SssSsssdSsssssxd",
+            "SsssssxdSsssssxd",
+            "SsssssxdSssmmmxd",
+            "Smmsssxdsmmmmmxd",
+            "dddddddddddddddd",
+        ];
+    }
+    if id == 2 {
+        return [
+            "GGGGGGGGGGGGGGGG",
+            "GSSSSSSGGSSSSSSG",
+            "GSgggggGGSgggggG",
+            "GSgCCggGGSggCCgG",
+            "GSgccggGGSggccgG",
+            "GSgggggGGSgggggG",
+            "GSgggggGGSgggggG",
+            "GGGGGGGGGGGGGGGG",
+            "GSgggggGGSgggggG",
+            "GSgggggGGSgggggG",
+            "GSgggggGGSgggggG",
+            "GSgyyygGGSgyyygG",
+            "GSgGGGgGGSgGGGgG",
+            "GSgggggGGSgggggG",
+            "GSgggggGGSgggggG",
+            "GGGGGGGGGGGGGGGG",
+        ];
+    }
+    if id == 3 {
+        return [
+            "qqqqqqqqqqqqqqqq",
+            "qhhHHHHHHHHHHhhq",
+            "qhHrrHHHHHHrrHhq",
+            "qhHrOOoHHoOOrHhq",
+            "qhHrOOoHHoOOrHhq",
+            "qhhHrrHHHHrrHhhq",
+            "qqhHHHqqqqHHHhqq",
+            "qqqhHHHHHHHHhqqq",
+            "qqhhHHRRRRHhhqqq",
+            "qqqhhhHHHHhhhqqq",
+            "qqqqwqwqwqwqqqqq",
+            "qqqhwqwqwqwqhqqq",
+            "qqqqqqHHHHqqqqqq",
+            "qqqhHHhqqhhHhqqq",
+            "qqqqqqqqqqqqqqqq",
+            "qqqqqqqqqqqqqqqq",
+        ];
+    }
+    if id == 4 {
+        return [
+            "GGGGGGGGGGGGGGGG",
+            "GSSSSSSGGSSSSSSG",
+            "GSgggggGGSgggggG",
+            "GSgggggGGSggoggG",
+            "GSggSggGGSgooggG",
+            "GSgggggGGSggoggG",
+            "GSgggggGGSgggggG",
+            "GGGGGGGGGGGGGGGG",
+            "GSSSSSSGGSSSSSSG",
+            "GSgggggGGSgggggG",
+            "GSgoxggGGSgggggG",
+            "GSgoxxgGGSggSggG",
+            "GSgggxgGGSgggggG",
+            "GSgggggGGSgggggG",
+            "GSgggggGGSgggggG",
+            "GGGGGGGGGGGGGGGG",
+        ];
+    }
+    return [
+        "eeeeeeeeeeeeeeee",
+        "eEEEEEEeeEEEEEEe",
+        "eELEEEEEeELEEEEe",
+        "eELEEEEEeELEEEEe",
+        "eEEEEEEEeEEEEEEe",
+        "eEEEELEeeELLEEEe",
+        "eEEEELEeeELLEEEe",
+        "eEEEEEEEeEEEEEEe",
+        "eLLEEEEEeEEEELLe",
+        "eLLEEEEEeEEEELLe",
+        "eEEEEEEEeEEEEEEe",
+        "eEEEEELEeELEEEEe",
+        "eEEEEELEeELEEEEe",
+        "eEEEEEEEeEEEEEEe",
+        "eEEEEEEeeEEEEEEe",
+        "eeeeeeeeeeeeeeee",
+    ];
+}
+
+fn enemy_alive_art(kind) {
+    if kind == 0 {
+        return [
+            "..q..........q..",
+            "..qq........qq..",
+            "..qbbq....qbbq..",
+            "..qbHHHHHHHHbq..",
+            "..qbHkHHHHkHbq..",
+            "..qbHyyHHyyHbq..",
+            "..qbHHHHHHHHbq..",
+            "...qbHHqqHHbq...",
+            ".qqbHHHHHHHHbqq.",
+            "qHbHHrHHHHrHHbHq",
+            "qHbHHrHHHHrHHbHq",
+            ".q.bHHrHHrHHb.q.",
+            "...bHHHHHHHHb...",
+            "...bHHb..bHHb...",
+            "...bHHb..bHHb...",
+            "..qbbq....qbbq..",
+        ];
+    }
+    if kind == 1 {
+        return [
+            "....gggggggg....",
+            "...gSSSSSSSSg...",
+            "...gSffkkffSg...",
+            "...gSffkkffSg...",
+            "...gSffffffSg...",
+            "....gFffffFg....",
+            "..gggGGGGGGggg..",
+            ".gSSgGGggGGgSSg.",
+            ".gSSgGggggGgSSg.",
+            ".gSSgGggggGgSSg.",
+            "..gg.gGggGg.gg..",
+            ".....gGggGg.....",
+            ".....gGggGg.....",
+            "....gGg..gGg....",
+            "....gGg..gGg....",
+            "...ggGg..gGgg...",
+        ];
+    }
+    return [
+        "..qq........qq..",
+        ".qHHq......qHHq.",
+        ".qHHHqqqqqqHHHq.",
+        "..qHHUUUUUUHHq..",
+        "..qHUUyUUyUUHq..",
+        "..qHUUUUUUUUHq..",
+        "..qHHUUUUUUHHq..",
+        ".qqHHHHHHHHHHqq.",
+        "qHHHHUUUUUUHHHHq",
+        "qHHHUUUUUUUUHHHq",
+        "qHHUUUULLUUUUHHq",
+        "qHHUUUULLUUUUHHq",
+        ".qHHUUUUUUUUHHq.",
+        "..qHHHq..qHHHq..",
+        "..qHHHq..qHHHq..",
+        ".qHHHHq..qHHHHq.",
+    ];
+}
+
+fn enemy_dead_art(kind) {
+    if kind == 0 {
+        return [
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "....qqq..qqq....",
+            "..qqbHHqqHHbqq..",
+            ".qHbHHrrrrHHbHq.",
+            "qHHbHHqqqqHHbHHq",
+            ".qqbbHHHHHHbbqq.",
+            "...qqqqqqqqqq...",
+        ];
+    }
+    if kind == 1 {
+        return [
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "....gggggggg....",
+            "..ggSSSggSSSgg..",
+            ".gSSgGGGGGGgSSg.",
+            "gGgggGffffGgggGg",
+            ".ggggGFFFFGgggg.",
+            "...gggggggggg...",
+        ];
+    }
+    return [
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "..qqqq....qqqq..",
+        ".qHHHHqqqqHHHHq.",
+        "qHHHHUUUUUUHHHHq",
+        "qHHUUUUUUUUUUHHq",
+        ".qHHUUqqqqUUHHq.",
+        "..qHHHHHHHHHHq..",
+        "...qqqqqqqqqq...",
+    ];
+}
+
+// Pickups: 0 medkit, 1 ammo, 2 shotgun.
+fn pickup_art(kind) {
+    if kind == 0 {
+        return [
+            "................",
+            "................",
+            "....wwwwwwww....",
+            "...wSSSSSSSSw...",
+            "...wSSSSSSSSw...",
+            "...wSSSRRSSSw...",
+            "...wSSRRRRSSw...",
+            "...wSSRRRRSSw...",
+            "...wSSSRRSSSw...",
+            "...wSSSSSSSSw...",
+            "...wSSSSSSSSw...",
+            "...wggggggggw...",
+            "....wwwwwwww....",
+            "................",
+            "................",
+            "................",
+        ];
+    }
+    if kind == 1 {
+        return [
+            "................",
+            "................",
+            "................",
+            "....mmmmmmmm....",
+            "...mMMMMMMMMm...",
+            "...mMMMMMMMMm...",
+            "...mMyMyMyMMm...",
+            "...mMyMyMyMMm...",
+            "...mMyMyMyMMm...",
+            "...mmMMMMMMmm...",
+            "...mxxMMMMxxm...",
+            "...mmxxxxxxmm...",
+            "....mmmmmmmm....",
+            "................",
+            "................",
+            "................",
+        ];
+    }
+    return [
+        "................",
+        "................",
+        "................",
+        "................",
+        "..............ii",
+        "............iiIi",
+        "..........iiIi..",
+        "........iiIi....",
+        "......iiIi......",
+        "....xxIi........",
+        "..xxbxx.........",
+        ".xbbbx..........",
+        ".xbbb...........",
+        "..xx............",
+        "................",
+        "................",
+    ];
+}
+
+fn fire_art(frame) {
+    if frame == 0 {
+        return [
+            "................",
+            "................",
+            "................",
+            "......oooo......",
+            "....ooOOOOoo....",
+            "...oOOyyyyOOo...",
+            "..oOOyywwyyOOo..",
+            "..oOyywwwwyyOo..",
+            "..oOyywwwwyyOo..",
+            "..oOOyywwyyOOo..",
+            "...oOOyyyyOOo...",
+            "....ooOOOOoo....",
+            "......oooo......",
+            "................",
+            "................",
+            "................",
+        ];
+    }
+    return [
+        "................",
+        "................",
+        "................",
+        "......oooo......",
+        "....ooOyyOoo....",
+        "...oOyyOOyyOo...",
+        "..oOyyOwwOyyOo..",
+        "..oOyOwwwwOyOo..",
+        "..oOyOwwwwOyOo..",
+        "..oOyyOwwOyyOo..",
+        "...oOyyOOyyOo...",
+        "....ooOyyOoo....",
+        "......oooo......",
+        "................",
+        "................",
+        "................",
+    ];
+}
+
+fn portal_art() {
+    return [
+        "................",
+        ".....LLLLLL.....",
+        "...LLEEEEEELL...",
+        "..LEEeeeeeEEL...",
+        "..LEeEEEEEEeL...",
+        ".LEeEELLLLEEeL..",
+        ".LEeELwwwwLEeL..",
+        ".LEeELwCCwLEeL..",
+        ".LEeELwCCwLEeL..",
+        ".LEeELwwwwLEeL..",
+        ".LEeEELLLLEEeL..",
+        "..LEeEEEEEEeL...",
+        "..LEEeeeeeEEL...",
+        "...LLEEEEEELL...",
+        ".....LLLLLL.....",
+        "................",
+    ];
+}
+
+fn pistol_art() {
+    return [
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        ".............IIIIIII....",
+        "...........IIiiiiiiI....",
+        "..........IiiiiiiiiI....",
+        "...........IIiiiiiiI....",
+        "............IiiiiiI.....",
+        "...........IiiiiiI......",
+        "..........IiiiiiI.......",
+        ".........IiiiiiI........",
+        "........IiiiiiI.........",
+        ".......IiiiiiiI.........",
+        "......IiiiiiiiI.........",
+        "......IiiiiiiI..........",
+        ".....IiiiiiiiI..........",
+        ".....IiiiiiiI...........",
+        ".....IiiiiiI............",
+        ".....IiiiiiI............",
+        ".....IiiiiI.............",
+        "......IIII..............",
+    ];
+}
+
+fn shotgun_art() {
+    return [
+        "........................................",
+        "........................................",
+        "........................................",
+        "......................IIIIIIIIIIII......",
+        "....................IIiiiiiiiiiiiiII....",
+        "..................IIiiiiiiiiiiiiiiiiI...",
+        ".................IiiiiiiiiiiiiiiiiiiI...",
+        "................IiiiiiiiiiiiiiiiiiiI....",
+        "...............IiiiiiiiiiiiiiiiiiiI.....",
+        "..............IiiiiiiiiiiiiiiiiiiI......",
+        ".............IiiiiiiiiiiiiiiiiiI........",
+        "............IiiiiiiiiiiiiiiiiiiI........",
+        "...........IiiiiiiiiiiiiiiiiiiI.........",
+        "..........IiiiiiixxxxxxiiiiiiiI.........",
+        ".........IiiiiiixbbbbbbxiiiiiiI.........",
+        "........IiiiiiixbbbbbbbbxiiiiiI.........",
+        ".......IiiiiiixbbbbbbbbbbxiiiiI.........",
+        "......IiiiiiixbbbbbbbbbbbbxiiiI.........",
+        ".....IiiiiiixbbbbbbbbbbbbbbxiiI.........",
+        "....IiiiiiixbbbbbbbbbbbbbbbbxiI.........",
+        "....IiiiiixbbbbbbbbbbbbbbbbbxI..........",
+        ".....IIIIxbbbbbbbbbbbbbbbbbxI...........",
+        "..........xxxxxxxxxxxxxxxxx.............",
+        "........................................",
+    ];
+}
+
+fn muzzle_art() {
+    return [
+        "................",
+        "......y..y......",
+        "...y..oOOo..y...",
+        "....oOywwyOo....",
+        ".....ywwwwy.....",
+        "..y.owwwwwwO.y..",
+        "..oOwwwwwwwwOo..",
+        "..yOwwwwwwwwOy..",
+        "..oOwwwwwwwwOo..",
+        "..y.owwwwwwO.y..",
+        ".....ywwwwy.....",
+        "....oOywwyOo....",
+        "...y..oOOo..y...",
+        "......y..y......",
+        "................",
+        "................",
+    ];
+}
+
+// ---------------------------------------------------------------------------
+// Level data
+// ---------------------------------------------------------------------------
+
+fn level_name(n) {
+    if n == 0 { return "HANGAR"; }
+    if n == 1 { return "TECH LAB"; }
+    return "HELLGATE";
+}
+
+fn map_rows(n) {
+    if n == 0 {
+        return [
+            "TTTTTTTTTTTTTTTTTTTTTTTT",
+            "TE.....................T",
+            "T..TTTT........####....T",
+            "T..TTTT........####....T",
+            "T..............####....T",
+            "T.....####.............T",
+            "T.....####.....TTTT....T",
+            "T..............TTTT....T",
+            "T.....####.............T",
+            "T.....####.........###.T",
+            "T......................T",
+            "T..TTTT........####....T",
+            "T..TTTT........####....T",
+            "T..............####....T",
+            "T.....####.............T",
+            "T.....####.....TTTT....T",
+            "T..............TTTT....T",
+            "TTTTTTTTTTTTTTTTTTTTTTTT",
+        ];
+    }
+    if n == 1 {
+        return [
+            "SSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+            "S.........................ES",
+            "S..SSSS....SSSSSS....SSSS..S",
+            "S..S...........S........S..S",
+            "S..S...........S........S..S",
+            "S..S....###....S........S..S",
+            "S.......###....S....##..S..S",
+            "S..............S....##..S..S",
+            "SSSSS..........S...........S",
+            "S..............S...........S",
+            "S..SSSSSS......S.....SSSS..S",
+            "S..S.................S.....S",
+            "S..S.................S.....S",
+            "S..S.....####........S.....S",
+            "S........####........S.....S",
+            "S....................S.....S",
+            "S..........................S",
+            "SSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+        ];
+    }
+    return [
+        "HHHHHHHHHHHHHHHHHHHHHHHHHH",
+        "H............E...........H",
+        "H..HHHH.....GGGG.....HH..H",
+        "H..HHHH.....GGGG.....HH..H",
+        "H........................H",
+        "H....XX........XX........H",
+        "H....XX........XX........H",
+        "H........................H",
+        "H..GGGG....HHHH....GGGG..H",
+        "H..GGGG....HHHH....GGGG..H",
+        "H........................H",
+        "H....HH........HH........H",
+        "H....HH........HH........H",
+        "H........................H",
+        "H..HHHH....XXXX....HHHH..H",
+        "H..HHHH....XXXX....HHHH..H",
+        "H........................H",
+        "HHHHHHHHHHHHHHHHHHHHHHHHHH",
+    ];
+}
+
+// Enemy defs: { x, y, kind }, kind 0 imp, 1 zombie, 2 brute.
+fn enemy_defs(n) {
+    if n == 0 {
+        return [
+            { x: 9.5, y: 3.5, kind: 0 },
+            { x: 18.5, y: 1.5, kind: 0 },
+            { x: 21.5, y: 16.5, kind: 0 },
+            { x: 3.5, y: 1.5, kind: 0 },
+            { x: 12.5, y: 16.5, kind: 1 },
+            { x: 20.5, y: 10.5, kind: 1 },
+        ];
+    }
+    if n == 1 {
+        return [
+            { x: 6.5, y: 3.5, kind: 0 },
+            { x: 22.5, y: 4.5, kind: 0 },
+            { x: 4.5, y: 12.5, kind: 0 },
+            { x: 13.5, y: 13.5, kind: 1 },
+            { x: 22.5, y: 7.5, kind: 1 },
+            { x: 24.5, y: 12.5, kind: 1 },
+            { x: 8.5, y: 4.5, kind: 1 },
+            { x: 18.5, y: 11.5, kind: 2 },
+        ];
+    }
+    return [
+        { x: 4.5, y: 4.5, kind: 0 },
+        { x: 21.5, y: 4.5, kind: 0 },
+        { x: 4.5, y: 13.5, kind: 0 },
+        { x: 21.5, y: 13.5, kind: 0 },
+        { x: 13.5, y: 4.5, kind: 0 },
+        { x: 13.5, y: 7.5, kind: 1 },
+        { x: 12.5, y: 10.5, kind: 1 },
+        { x: 7.5, y: 7.5, kind: 2 },
+        { x: 18.5, y: 7.5, kind: 2 },
+        { x: 13.5, y: 16.5, kind: 2 },
+    ];
+}
+
+// Pickup defs: { x, y, kind }, kind 0 medkit, 1 ammo, 2 shotgun.
+fn pickup_defs(n) {
+    if n == 0 {
+        return [
+            { x: 12.5, y: 8.5, kind: 2 },
+            { x: 3.5, y: 16.5, kind: 1 },
+            { x: 21.5, y: 5.5, kind: 0 },
+            { x: 19.5, y: 8.5, kind: 1 },
+        ];
+    }
+    if n == 1 {
+        return [
+            { x: 6.5, y: 9.5, kind: 1 },
+            { x: 24.5, y: 1.5, kind: 1 },
+            { x: 3.5, y: 15.5, kind: 0 },
+            { x: 20.5, y: 15.5, kind: 0 },
+        ];
+    }
+    return [
+        { x: 11.5, y: 16.5, kind: 1 },
+        { x: 8.5, y: 8.5, kind: 1 },
+        { x: 17.5, y: 8.5, kind: 1 },
+        { x: 8.5, y: 16.5, kind: 0 },
+        { x: 17.5, y: 16.5, kind: 0 },
+    ];
+}
+
+fn spawn_x(n) {
+    if n == 0 { return 11.5; }
+    if n == 1 { return 13.5; }
+    return 13.5;
+}
+
+fn spawn_y(n) {
+    if n == 0 { return 10.5; }
+    if n == 1 { return 16.5; }
+    return 13.5;
+}
+
+fn spawn_ang(n) {
+    if n == 0 { return 0.0; }
+    return -1.5708;
+}
+
+// ---------------------------------------------------------------------------
+// Texture and sprite builders
+// ---------------------------------------------------------------------------
+
+fn shade_col(color, level) {
+    if color < 0 { return -1; }
+    let f = SHADE_F[level];
+    let r = floor(color / 65536);
+    let g = floor((color - r * 65536) / 256);
+    let b = color - r * 65536 - g * 256;
+    return floor(r * f) * 65536 + floor(g * f) * 256 + floor(b * f);
+}
+
+fn parse_art(rows) {
+    let out = [];
+    for y in 0..16 {
+        let row = rows[y];
+        for x in 0..16 {
+            push(out, pal(row[x]));
+        }
+    }
+    return out;
+}
+
+fn append_shaded(dst, flat, levels) {
+    for l in 0..levels {
+        for i in 0..256 {
+            push(dst, shade_col(flat[i], l));
+        }
+    }
+}
+
+fn build_shaded(rows) {
+    let flat = parse_art(rows);
+    let out = [];
+    append_shaded(out, flat, 8);
+    return out;
+}
+
+fn sprite_pixels(rows) {
+    let out = [];
+    for y in 0..len(rows) {
+        let row = rows[y];
+        for x in 0..len(row) {
+            let c = pal(row[x]);
+            if c >= 0 {
+                push(out, x);
+                push(out, y);
+                push(out, c);
+            }
+        }
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+fn rnd() {
+    seed = seed * 16807 % 2147483647;
+    return seed / 2147483647;
+}
+
+fn light_level(d) {
+    let l = 7 - floor((d - 1.0) * 0.62);
+    if l < 0 { l = 0; }
+    if l > 7 { l = 7; }
+    return l;
+}
+
+fn wall_id(ch) {
+    if ch == "T" { return 1; }
+    if ch == "#" { return 2; }
+    if ch == "S" { return 3; }
+    if ch == "H" { return 4; }
+    if ch == "X" { return 5; }
+    if ch == "G" { return 6; }
+    return 0;
+}
+
+fn tile_at(tx, ty) {
+    if tx < 0 || ty < 0 || tx >= map_w || ty >= map_h { return 1; }
+    return grid[ty * map_w + tx];
+}
+
+fn blocked(x, y) {
+    let r = 0.24;
+    if tile_at(floor(x - r), floor(y - r)) > 0 { return true; }
+    if tile_at(floor(x + r), floor(y - r)) > 0 { return true; }
+    if tile_at(floor(x - r), floor(y + r)) > 0 { return true; }
+    if tile_at(floor(x + r), floor(y + r)) > 0 { return true; }
+    return false;
+}
+
+fn los(x0, y0, x1, y1) {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let dist = sqrt(dx * dx + dy * dy);
+    if dist < 0.001 { return true; }
+    let steps = floor(dist / 0.2);
+    let i = 1;
+    while i < steps {
+        let t = i / steps;
+        if tile_at(floor(x0 + dx * t), floor(y0 + dy * t)) > 0 { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Level management
+// ---------------------------------------------------------------------------
+
+fn load_level(n) {
+    LEVEL = n;
+    let rows = map_rows(n);
+    map_h = len(rows);
+    map_w = len(rows[0]);
+    grid = [];
+    exit_x = 0.5;
+    exit_y = 0.5;
+
+    let ty = 0;
+    for row in rows {
+        let tx = 0;
+        for ch in row {
+            if ch == "E" {
+                push(grid, 0);
+                exit_x = tx + 0.5;
+                exit_y = ty + 0.5;
+            } else {
+                push(grid, wall_id(ch));
+            }
+            tx += 1;
+        }
+        ty += 1;
+    }
+
+    pos_x = spawn_x(n);
+    pos_y = spawn_y(n);
+    ang = spawn_ang(n);
+    dir_x = cos(ang);
+    dir_y = sin(ang);
+    plane_x = -dir_y * PLANE_LEN;
+    plane_y = dir_x * PLANE_LEN;
+    bob_t = 0;
+
+    enemies = [];
+    let defs = enemy_defs(n);
+    foes = len(defs);
+    for d in defs {
+        push(enemies, {
+            x: d.x,
+            y: d.y,
+            kind: d.kind,
+            hp: ENEMY_HP[d.kind],
+            state: 0,
+            awake: 0,
+            atk_cd: 0.5 + rnd() * 1.0,
+            hurt_t: 0,
+            die_t: 0,
+            phase: rnd() * 6.28,
+        });
+    }
+
+    pickups = [];
+    for d in pickup_defs(n) {
+        push(pickups, { x: d.x, y: d.y, kind: d.kind });
+    }
+
+    fireballs = [];
+    exit_active = false;
+}
+
+fn new_game() {
+    hp = 100;
+    ammo = 16;
+    has_shotgun = false;
+    weapon = 0;
+    game_state = 0;
+    game_time = 0;
+    fire_cd = 0;
+    muzzle_t = 0;
+    muzzle_kind = 0;
+    hurt_t = 0;
+    flash_t = 0;
+    load_level(0);
+    notice = "LEVEL 1 - " + level_name(0);
+    notice_t = 3.0;
+}
+
+fn restart_level() {
+    hp = 100;
+    if ammo < 16 { ammo = 16; }
+    if !has_shotgun { weapon = 0; }
+    game_state = 0;
+    fire_cd = 0;
+    muzzle_t = 0;
+    hurt_t = 0;
+    flash_t = 0;
+    load_level(LEVEL);
+    notice = "LEVEL RESTARTED";
+    notice_t = 1.8;
+}
+
+fn next_level() {
+    if LEVEL + 1 >= LEVELS {
+        game_state = 2;
+        notice_t = 0;
+        return;
+    }
+    let n = LEVEL + 1;
+    load_level(n);
+    hp = min(100, hp + 15);
+    fire_cd = 0;
+    muzzle_t = 0;
+    hurt_t = 0;
+    flash_t = 0;
+    notice = "LEVEL " + str(n + 1) + " - " + level_name(n);
+    notice_t = 3.0;
+}
+
+// ---------------------------------------------------------------------------
+// Player, weapons, enemies, pickups
+// ---------------------------------------------------------------------------
+
+fn move_player(mx, my) {
+    let nx = pos_x + mx;
+    if !blocked(nx, pos_y) { pos_x = nx; }
+    let ny = pos_y + my;
+    if !blocked(pos_x, ny) { pos_y = ny; }
+}
+
+fn handle_input(dt) {
+    let turn = 0;
+    if key_down(KEY_LEFT) || key_down(KEY_Q) { turn -= 1; }
+    if key_down(KEY_RIGHT) || key_down(KEY_E) { turn += 1; }
+    if turn != 0 { ang += turn * 2.7 * dt; }
+
+    let fwd = 0;
+    if key_down(KEY_W) || key_down(KEY_UP) { fwd += 1; }
+    if key_down(KEY_S) || key_down(KEY_DOWN) { fwd -= 1; }
+    let side = 0;
+    if key_down(KEY_D) { side += 1; }
+    if key_down(KEY_A) { side -= 1; }
+
+    if fwd != 0 || side != 0 {
+        let speed = 3.1;
+        if key_down(KEY_SHIFT) { speed = 4.3; }
+        let mag = sqrt(fwd * fwd + side * side);
+        let step = speed * dt / mag;
+        let ca = cos(ang);
+        let sa = sin(ang);
+        move_player((ca * fwd - sa * side) * step, (sa * fwd + ca * side) * step);
+        bob_t += speed * dt * 2.4;
+    }
+
+    if key_pressed(KEY_1) { weapon = 0; }
+    if key_pressed(KEY_2) {
+        if has_shotgun {
+            weapon = 1;
+        } else {
+            notice = "NO SHOTGUN YET";
+            notice_t = 1.4;
+        }
+    }
+    if key_down(KEY_SPACE) || key_down(KEY_F) {
+        try_fire();
+    }
+}
+
+fn try_fire() {
+    if game_state != 0 || fire_cd > 0 { return; }
+    if weapon == 1 {
+        if ammo <= 0 {
+            notice = "OUT OF SHELLS - PRESS 1";
+            notice_t = 1.5;
+            fire_cd = 0.35;
+            return;
+        }
+        ammo -= 1;
+        fire_cd = 0.85;
+        muzzle_t = 0.12;
+        muzzle_kind = 1;
+        let spreads = [-0.22, -0.15, -0.075, 0.0, 0.075, 0.15, 0.22];
+        for spread in spreads {
+            hitscan(ang + spread + (rnd() - 0.5) * 0.035, 13);
+        }
+    } else {
+        fire_cd = 0.30;
+        muzzle_t = 0.10;
+        muzzle_kind = 0;
+        hitscan(ang + (rnd() - 0.5) * 0.02, 20);
+    }
+}
+
+fn hitscan(ray_ang, dmg) {
+    let rx = cos(ray_ang);
+    let ry = sin(ray_ang);
+    let best = -1;
+    let best_t = 1000.0;
+    for i in 0..len(enemies) {
+        let e = enemies[i];
+        if e.state == 0 {
+            let dx = e.x - pos_x;
+            let dy = e.y - pos_y;
+            let t = dx * rx + dy * ry;
+            if t > 0.05 && t < best_t {
+                let perp = abs(dx * ry - dy * rx);
+                if perp <= ENEMY_HIT_R[e.kind] {
+                    if los(pos_x, pos_y, e.x, e.y) {
+                        best_t = t;
+                        best = i;
+                    }
+                }
+            }
+        }
+    }
+    if best >= 0 {
+        damage_enemy(best, dmg, rx, ry);
+    }
+}
+
+fn damage_enemy(i, dmg, rx, ry) {
+    let e = enemies[i];
+    if e.state != 0 { return; }
+    let real = floor(dmg * (0.85 + rnd() * 0.3));
+    if real < 1 { real = 1; }
+    e.hp -= real;
+    e.awake = 1;
+    e.hurt_t = 0.15;
+    let kx = e.x + rx * 0.06;
+    let ky = e.y + ry * 0.06;
+    if !blocked(kx, ky) {
+        e.x = kx;
+        e.y = ky;
+    }
+    if e.hp <= 0 {
+        e.hp = 0;
+        e.state = 1;
+        e.die_t = 0.35;
+        foes -= 1;
+        if foes == 0 {
+            exit_active = true;
+            notice = "ALL FOES DOWN - REACH THE GREEN PORTAL";
+            notice_t = 4.0;
+        }
+    }
+}
+
+fn hurt_player(d) {
+    if game_state != 0 { return; }
+    hp -= d;
+    hurt_t = 0.55;
+    if hp <= 0 {
+        hp = 0;
+        game_state = 1;
+        muzzle_t = 0;
+    }
+}
+
+fn spawn_fireball(x, y, nx, ny, speed, dmg, kind) {
+    push(fireballs, {
+        x: x + nx * 0.3,
+        y: y + ny * 0.3,
+        vx: nx * speed,
+        vy: ny * speed,
+        dmg: dmg,
+        kind: kind,
+        life: 5.0,
+    });
+}
+
+fn update_fireballs(dt) {
+    if len(fireballs) == 0 { return; }
+    let next = [];
+    for f in fireballs {
+        f.x += f.vx * dt;
+        f.y += f.vy * dt;
+        f.life -= dt;
+        let alive = true;
+        if f.life <= 0 { alive = false; }
+        if alive && tile_at(floor(f.x), floor(f.y)) > 0 { alive = false; }
+        if alive && game_state == 0 {
+            let dx = f.x - pos_x;
+            let dy = f.y - pos_y;
+            let r = 0.34;
+            if dx * dx + dy * dy < r * r {
+                hurt_player(f.dmg);
+                alive = false;
+            }
+        }
+        if alive { push(next, f); }
+    }
+    fireballs = next;
+}
+
+fn try_enemy_move(i, e, mvx, mvy) {
+    let nx = e.x + mvx;
+    let ny = e.y + mvy;
+    let pdx = nx - pos_x;
+    let pdy = ny - pos_y;
+    if pdx * pdx + pdy * pdy < 0.42 * 0.42 { return; }
+    for j in 0..len(enemies) {
+        if j != i {
+            let o = enemies[j];
+            if o.state == 0 {
+                let ox = nx - o.x;
+                let oy = ny - o.y;
+                if ox * ox + oy * oy < 0.55 * 0.55 { return; }
+            }
+        }
+    }
+    if !blocked(nx, e.y) { e.x = nx; }
+    if !blocked(e.x, ny) { e.y = ny; }
+}
+
+fn update_enemies(dt) {
+    for i in 0..len(enemies) {
+        let e = enemies[i];
+        let st = e.state;
+        if st == 1 {
+            e.die_t -= dt;
+            if e.die_t <= 0 {
+                e.die_t = 0;
+                e.state = 2;
+            }
+        } else if st == 0 {
+            if e.hurt_t > 0 { e.hurt_t -= dt; }
+            if e.atk_cd > 0 { e.atk_cd -= dt; }
+            let dx = pos_x - e.x;
+            let dy = pos_y - e.y;
+            let dist = sqrt(dx * dx + dy * dy);
+            if dist < 0.001 { dist = 0.001; }
+            let kind = e.kind;
+            if e.awake == 0 {
+                if dist < 13 && los(e.x, e.y, pos_x, pos_y) {
+                    e.awake = 1;
+                    e.atk_cd = 0.45 + rnd() * 0.7;
+                }
+            }
+            if e.awake == 1 {
+                let see = false;
+                if dist < 16 { see = los(e.x, e.y, pos_x, pos_y); }
+                let want = 2.0;
+                if kind == 0 { want = 3.4; }
+                if kind == 2 { want = 2.8; }
+                if see && dist > want {
+                    let sp = ENEMY_SPEED[kind];
+                    let nx = dx / dist;
+                    let ny = dy / dist;
+                    let wob = sin(game_time * 1.6 + e.phase) * 0.28;
+                    let step = sp * dt;
+                    let mvx = (nx - ny * wob) * step;
+                    let mvy = (ny + nx * wob) * step;
+                    try_enemy_move(i, e, mvx, mvy);
+                }
+                if e.atk_cd <= 0 && see {
+                    if dist < 1.45 {
+                        let dmg = 8;
+                        if kind == 0 { dmg = 10; }
+                        if kind == 2 { dmg = 16; }
+                        hurt_player(dmg);
+                        e.atk_cd = 1.0 + rnd() * 0.3;
+                    } else if kind == 1 {
+                        if dist < 13 {
+                            let chance = 0.85 - dist * 0.05;
+                            if chance < 0.2 { chance = 0.2; }
+                            if rnd() < chance { hurt_player(7); }
+                            e.atk_cd = 1.3 + rnd() * 0.6;
+                        }
+                    } else if kind == 0 {
+                        if dist < 11 {
+                            let nx = dx / dist;
+                            let ny = dy / dist;
+                            spawn_fireball(e.x, e.y, nx, ny, 3.6, 12, 0);
+                            e.atk_cd = 1.5 + rnd() * 0.7;
+                        }
+                    } else {
+                        if dist < 12 {
+                            let nx = dx / dist;
+                            let ny = dy / dist;
+                            let c = cos(0.17);
+                            let s = sin(0.17);
+                            spawn_fireball(e.x, e.y, nx * c - ny * s, nx * s + ny * c, 4.2, 16, 1);
+                            spawn_fireball(e.x, e.y, nx, ny, 4.6, 18, 1);
+                            spawn_fireball(e.x, e.y, nx * c + ny * s, -nx * s + ny * c, 4.2, 16, 1);
+                            e.atk_cd = 2.0 + rnd() * 0.6;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn update_pickups() {
+    let keep = [];
+    for p in pickups {
+        let dx = p.x - pos_x;
+        let dy = p.y - pos_y;
+        let taken = false;
+        if dx * dx + dy * dy < 0.5 * 0.5 {
+            let k = p.kind;
+            if k == 0 {
+                if hp < 100 {
+                    hp = min(100, hp + 25);
+                    notice = "+25 HEALTH";
+                    notice_t = 1.8;
+                    flash_t = 0.25;
+                    taken = true;
+                }
+            } else if k == 1 {
+                ammo += 8;
+                notice = "+8 SHELLS";
+                notice_t = 1.8;
+                flash_t = 0.25;
+                taken = true;
+            } else {
+                has_shotgun = true;
+                weapon = 1;
+                ammo += 6;
+                notice = "GOT THE SHOTGUN! PRESS 2";
+                notice_t = 2.4;
+                flash_t = 0.35;
+                taken = true;
+            }
+        }
+        if !taken { push(keep, p); }
+    }
+    pickups = keep;
+}
+
+fn check_exit() {
+    if !exit_active { return; }
+    let dx = pos_x - exit_x;
+    let dy = pos_y - exit_y;
+    if dx * dx + dy * dy < 0.45 * 0.45 {
+        next_level();
+    }
+}
+
+fn update(dt) {
+    game_time += dt;
+    if muzzle_t > 0 { muzzle_t -= dt; }
+    if hurt_t > 0 { hurt_t -= dt; }
+    if flash_t > 0 { flash_t -= dt; }
+    if notice_t > 0 { notice_t -= dt; }
+    if fire_cd > 0 { fire_cd -= dt; }
+
+    if game_state == 0 {
+        if key_pressed(KEY_R) {
+            restart_level();
+            return;
+        }
+        handle_input(dt);
+        update_fireballs(dt);
+        if game_state == 0 { update_enemies(dt); }
+        if game_state == 0 {
+            update_pickups();
+            check_exit();
+        }
+    } else {
+        if key_pressed(KEY_R) {
+            if game_state == 1 { restart_level(); } else { new_game(); }
+            return;
+        }
+        update_fireballs(dt);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+fn add_object(objs, wx, wy, tex, world_h, lift, lv) {
+    let sx = wx - pos_x;
+    let sy = wy - pos_y;
+    let inv_det = 1 / (plane_x * dir_y - dir_x * plane_y);
+    let t_x = inv_det * (dir_y * sx - dir_x * sy);
+    let t_y = inv_det * (-plane_y * sx + plane_x * sy);
+    if t_y <= 0.12 { return; }
+    let screen_x = (W * 0.5) * (1 + t_x / t_y);
+    let hpx = world_h * VIEW_H / t_y;
+    let bottom = HORIZON + (VIEW_H * 0.5 - lift * VIEW_H) / t_y;
+    let top = bottom - hpx;
+    let half = hpx * 0.5;
+    let level = lv;
+    if level < 0 { level = light_level(t_y); }
+    push(objs, {
+        depth: t_y,
+        left: screen_x - half,
+        right: screen_x + half,
+        top: top,
+        bottom: bottom,
+        tex: tex,
+        level: level,
+    });
+}
+
+fn draw_object(o) {
+    let depth = o.depth;
+    let left = o.left;
+    let right = o.right;
+    let top = o.top;
+    let bottom = o.bottom;
+    let tex = o.tex;
+    let level = o.level;
+    let width = right - left;
+    if width <= 0.001 { return; }
+    let height = bottom - top;
+    if height <= 0.001 { return; }
+    let x0 = floor(left + 0.5);
+    let x1 = floor(right + 0.5);
+    if x0 < 0 { x0 = 0; }
+    if x1 > W { x1 = W; }
+    if x0 >= x1 { return; }
+    let ty0 = floor(top);
+    let ty1 = floor(bottom);
+    if ty0 < 0 { ty0 = 0; }
+    if ty1 > VIEW_H { ty1 = VIEW_H; }
+    if ty0 >= ty1 { return; }
+    let tstep = 16 / height;
+    let start_row = (ty0 - top) * tstep;
+    if start_row < 0 { start_row = 0; }
+    let base = level * SHADE_STRIDE;
+    for x in x0..x1 {
+        if ZBUF[x] > depth {
+            let tx = floor((x + 0.5 - left) / width * 16);
+            if tx < 0 { tx = 0; }
+            if tx > 15 { tx = 15; }
+            vtex(x, ty0, ty1, tex, base, 16, tx, start_row, tstep);
+        }
+    }
+}
+
+fn draw_sprites() {
+    let objs = [];
+    for e in enemies {
+        let kind = e.kind;
+        let st = e.state;
+        if st == 0 {
+            let lv = -1;
+            if e.hurt_t > 0 { lv = 7; }
+            add_object(objs, e.x, e.y, ENEMY_TEX[kind][0], ENEMY_H[kind], 0.0, lv);
+        } else if st == 1 {
+            let f = e.die_t / 0.35;
+            if f < 0 { f = 0; }
+            if f > 1 { f = 1; }
+            add_object(objs, e.x, e.y, ENEMY_TEX[kind][1], 0.45 + 0.40 * f, 0.0, -1);
+        } else {
+            add_object(objs, e.x, e.y, ENEMY_TEX[kind][1], 0.45, 0.0, -1);
+        }
+    }
+    for i in 0..len(fireballs) {
+        let f = fireballs[i];
+        let frame = floor(game_time * 10 + i) % 2;
+        let wh = 0.30;
+        if f.kind == 1 { wh = 0.44; }
+        add_object(objs, f.x, f.y, FIRE_TEX[frame], wh, 0.42 - wh * 0.5, 7);
+    }
+    for p in pickups {
+        let lift = 0.08 + 0.035 * sin(game_time * 3.5 + p.x * 2.0);
+        add_object(objs, p.x, p.y, PICKUP_TEX[p.kind], 0.42, lift, -1);
+    }
+    let portal_lv = 2;
+    if exit_active {
+        portal_lv = 4 + floor((sin(game_time * 5.0) + 1.0) * 1.5);
+        if portal_lv > 7 { portal_lv = 7; }
+        if portal_lv < 4 { portal_lv = 4; }
+    }
+    add_object(objs, exit_x, exit_y, PORTAL_TEX, 0.8, 0.0, portal_lv);
+
+    // Insertion sort, far to near.
+    let i = 1;
+    while i < len(objs) {
+        let cur = objs[i];
+        let j = i - 1;
+        while j >= 0 && objs[j].depth < cur.depth {
+            objs[j + 1] = objs[j];
+            j -= 1;
+        }
+        objs[j + 1] = cur;
+        i += 1;
+    }
+    for o in objs {
+        draw_object(o);
+    }
+}
+
+fn draw_pixels(pix, ox, oy) {
+    let i = 0;
+    while i < len(pix) {
+        pixel(ox + pix[i], oy + pix[i + 1], pix[i + 2]);
+        i += 3;
+    }
+}
+
+fn draw_weapon() {
+    let bob = floor(sin(bob_t) * 3);
+    let sway = floor(cos(bob_t * 0.5) * 2);
+    let kick = 0;
+    if muzzle_t > 0 && muzzle_kind == weapon {
+        kick = floor(muzzle_t * 55);
+    }
+    if weapon == 1 {
+        let gx = 142 + sway;
+        let gy = VIEW_H - 24 + bob + kick;
+        draw_pixels(SHOTGUN_PIX, gx, gy);
+        if muzzle_t > 0 && muzzle_kind == 1 {
+            draw_pixels(MUZZLE_PIX, gx + 19, gy - 4);
+        }
+    } else {
+        let gx = 168 + sway;
+        let gy = VIEW_H - 22 + bob + kick;
+        draw_pixels(PISTOL_PIX, gx, gy);
+        if muzzle_t > 0 && muzzle_kind == 0 {
+            draw_pixels(MUZZLE_PIX, gx + 8, gy - 5);
+        }
+    }
+
+    let cx = W / 2;
+    let cy = HORIZON;
+    let cc = 0xdfe6f2;
+    hline(cx - 5, cx - 2, cy, cc);
+    hline(cx + 2, cx + 5, cy, cc);
+    vline(cx, cy - 5, cy - 2, cc);
+    vline(cx, cy + 2, cy + 5, cc);
+    pixel(cx, cy, cc);
+}
+
+fn text_center(y, s, col, scale) {
+    let tw = len(s) * 8 * scale;
+    let x = floor((W - tw) / 2);
+    text(x, y, s, col, scale);
+}
+
+fn draw_hud() {
+    rect(0, HUD_Y, W, H - HUD_Y, 0x11141d);
+    rect(0, HUD_Y, W, 2, 0x2a3350);
+    hline(0, W - 1, HUD_Y + 2, 0x46557e);
+
+    let hp_col = 0x7ee08a;
+    if hp <= 25 {
+        hp_col = 0xe85050;
+    } else if hp <= 50 {
+        hp_col = 0xf2c84b;
+    }
+    text(6, HUD_Y + 7, "HP " + str(hp), hp_col, 1);
+    text(70, HUD_Y + 7, "AMMO " + str(ammo), 0xf2c84b, 1);
+    text(142, HUD_Y + 7, "FOES " + str(foes), 0xff9a5a, 1);
+    text(206, HUD_Y + 7, "L" + str(LEVEL + 1) + " " + level_name(LEVEL), 0x9fb4e0, 1);
+    vline(62, HUD_Y + 6, HUD_Y + 14, 0x2c3550);
+    vline(134, HUD_Y + 6, HUD_Y + 14, 0x2c3550);
+    vline(198, HUD_Y + 6, HUD_Y + 14, 0x2c3550);
+
+    if notice_t > 0 && len(notice) > 0 {
+        let tw = len(notice) * 8;
+        let nx = floor((W - tw) / 2);
+        rect(nx - 5, HUD_Y + 18, tw + 10, 12, 0x25304c);
+        text(nx, HUD_Y + 20, notice, 0xfff2a8, 1);
+    } else {
+        if weapon == 0 {
+            text(6, HUD_Y + 20, "1 PISTOL", 0xc8d2e8, 1);
+        } else {
+            text(6, HUD_Y + 20, "2 SHOTGUN", 0xc8d2e8, 1);
+        }
+        text(160, HUD_Y + 20, "SPACE FIRE  R RESET", 0x6f7c98, 1);
+    }
+}
+
+fn draw_flash() {
+    if hurt_t > 0 {
+        let a = hurt_t / 0.55;
+        if a > 1 { a = 1; }
+        let t = floor(a * 4) + 1;
+        rect(0, 0, W, t, 0xc02828);
+        rect(0, VIEW_H - t, W, t, 0xc02828);
+        rect(0, 0, t, VIEW_H, 0xc02828);
+        rect(W - t, 0, t, VIEW_H, 0xc02828);
+    } else if hp <= 25 && game_state == 0 {
+        let t = floor((sin(game_time * 6) + 1) * 1.5) + 1;
+        rect(0, 0, t, t, 0xb02020);
+        rect(W - t, 0, t, t, 0xb02020);
+        rect(0, VIEW_H - t, t, t, 0xb02020);
+        rect(W - t, VIEW_H - t, t, t, 0xb02020);
+    }
+    if flash_t > 0 {
+        hline(0, W - 1, 0, 0xf0d060);
+        hline(0, W - 1, VIEW_H - 1, 0xf0d060);
+        vline(0, 0, VIEW_H - 1, 0xf0d060);
+        vline(W - 1, 0, VIEW_H - 1, 0xf0d060);
+    }
+}
+
+fn draw_overlays() {
+    if game_state == 0 { return; }
+    if game_state == 1 {
+        rect(40, 40, 240, 88, 0x160a0c);
+        rect(40, 40, 240, 3, 0xa02828);
+        rect(40, 125, 240, 3, 0xa02828);
+        rect(40, 40, 3, 88, 0xa02828);
+        rect(277, 40, 3, 88, 0xa02828);
+        text_center(54, "YOU DIED", 0xf05a4a, 3);
+        text_center(88, "PRESS R TO RESTART LEVEL", 0xe8e8e8, 1);
+        text_center(104, "ESC TO QUIT", 0x8a93a8, 1);
+    } else {
+        rect(40, 36, 240, 96, 0x0c1a12);
+        rect(40, 36, 240, 3, 0x3aa85a);
+        rect(40, 129, 240, 3, 0x3aa85a);
+        rect(40, 36, 3, 96, 0x3aa85a);
+        rect(277, 36, 3, 96, 0x3aa85a);
+        text_center(48, "VICTORY!", 0x86ee66, 3);
+        text_center(82, "ALL HELL CLEARED", 0xe8f0e0, 1);
+        text_center(98, "PRESS R TO PLAY AGAIN", 0xa8c8b0, 1);
+        text_center(114, "ESC TO QUIT", 0x8a93a8, 1);
+    }
+}
+
+fn render() {
+    dir_x = cos(ang);
+    dir_y = sin(ang);
+    plane_x = -dir_y * PLANE_LEN;
+    plane_y = dir_x * PLANE_LEN;
+
+    for x in 0..W {
+        let cam = (x + 0.5) * 2 / W - 1;
+        let rdx = dir_x + plane_x * cam;
+        let rdy = dir_y + plane_y * cam;
+
+        let map_x = floor(pos_x);
+        let map_y = floor(pos_y);
+        let ddx = 1000000000.0;
+        let ddy = 1000000000.0;
+        if abs(rdx) > 0.000001 { ddx = abs(1 / rdx); }
+        if abs(rdy) > 0.000001 { ddy = abs(1 / rdy); }
+        let step_x = 1;
+        let step_y = 1;
+        let side_x = 0;
+        let side_y = 0;
+        if rdx < 0 {
+            step_x = -1;
+            side_x = (pos_x - map_x) * ddx;
+        } else {
+            side_x = (map_x + 1 - pos_x) * ddx;
+        }
+        if rdy < 0 {
+            step_y = -1;
+            side_y = (pos_y - map_y) * ddy;
+        } else {
+            side_y = (map_y + 1 - pos_y) * ddy;
+        }
+
+        let side = 0;
+        let hit = 0;
+        let steps = 0;
+        while hit == 0 && steps < 128 {
+            if side_x < side_y {
+                side_x += ddx;
+                map_x += step_x;
+                side = 0;
+            } else {
+                side_y += ddy;
+                map_y += step_y;
+                side = 1;
+            }
+            if map_x < 0 || map_y < 0 || map_x >= map_w || map_y >= map_h {
+                hit = 1;
+            } else {
+                let cell = grid[map_y * map_w + map_x];
+                if cell > 0 { hit = cell; }
+            }
+            steps += 1;
+        }
+        if hit <= 0 { hit = 1; }
+
+        let perp = 0;
+        if side == 0 {
+            perp = side_x - ddx;
+        } else {
+            perp = side_y - ddy;
+        }
+        if perp < 0.05 { perp = 0.05; }
+
+        let line_h = VIEW_H / perp;
+        let raw0 = HORIZON - line_h * 0.5;
+        let wall_top = floor(raw0);
+        let wall_bot = floor(raw0 + line_h);
+        let y0 = wall_top;
+        if y0 < 0 { y0 = 0; }
+        let y1 = wall_bot;
+        if y1 > VIEW_H { y1 = VIEW_H; }
+
+        let wall_x = 0;
+        if side == 0 {
+            wall_x = pos_y + perp * rdy;
+        } else {
+            wall_x = pos_x + perp * rdx;
+        }
+        wall_x = wall_x - floor(wall_x);
+        let tx = floor(wall_x * 16);
+        if tx < 0 { tx = 0; }
+        if tx > 15 { tx = 15; }
+        if side == 0 && rdx > 0 { tx = 15 - tx; }
+        if side == 1 && rdy < 0 { tx = 15 - tx; }
+
+        let level = 7 - floor((perp - 1.0) * 0.62);
+        if side == 1 { level -= 1; }
+        if level < 0 { level = 0; }
+        if level > 7 { level = 7; }
+
+        let base = (hit - 1) * WALL_BLOCK + level * SHADE_STRIDE;
+        let tstep = 16 / line_h;
+        if y0 < y1 {
+            let wstart = (y0 - raw0) * tstep;
+            if wstart < 0 { wstart = 0; }
+            vtex(x, y0, y1, WALL_TEX, base, 16, tx, wstart, tstep);
+        }
+        ZBUF[x] = perp;
+
+        let cs = wall_top;
+        if cs < 0 { cs = 0; }
+        if cs > VIEW_H { cs = VIEW_H; }
+        let fe = wall_bot;
+        if fe < 0 { fe = 0; }
+        if fe > VIEW_H { fe = VIEW_H; }
+
+        for lv in 0..8 {
+            let ca = CEIL_LO[lv];
+            if ca >= 0 && ca < cs {
+                let cb = CEIL_HI[lv];
+                if cb > cs { cb = cs; }
+                if ca < cb { vline(x, ca, cb - 1, CEIL_COL[lv]); }
+            }
+            let fa = FLOOR_LO[lv];
+            if fa >= 0 && fa < VIEW_H {
+                let fb = FLOOR_HI[lv];
+                if fa < fe { fa = fe; }
+                if fa < fb { vline(x, fa, fb - 1, FLOOR_COL[lv]); }
+            }
+        }
+    }
+
+    draw_sprites();
+    draw_weapon();
+    draw_hud();
+    draw_flash();
+    draw_overlays();
+}
+
+// ---------------------------------------------------------------------------
+// Startup: build textures, shading tables and the z-buffer once
+// ---------------------------------------------------------------------------
+
+for wid in 0..6 {
+    append_shaded(WALL_TEX, parse_art(wall_art(wid)), 8);
+}
+
+for tk in 0..3 {
+    push(ENEMY_TEX, [build_shaded(enemy_alive_art(tk)), build_shaded(enemy_dead_art(tk))]);
+    push(PICKUP_TEX, build_shaded(pickup_art(tk)));
+}
+push(FIRE_TEX, build_shaded(fire_art(0)));
+push(FIRE_TEX, build_shaded(fire_art(1)));
+PORTAL_TEX = build_shaded(portal_art());
+PISTOL_PIX = sprite_pixels(pistol_art());
+SHOTGUN_PIX = sprite_pixels(shotgun_art());
+MUZZLE_PIX = sprite_pixels(muzzle_art());
+
+for pl in 0..8 {
+    push(FLOOR_COL, shade_col(FLOOR_BASE, pl));
+    push(CEIL_COL, shade_col(CEIL_BASE, pl));
+    push(FLOOR_LO, -1);
+    push(FLOOR_HI, 0);
+    push(CEIL_LO, -1);
+    push(CEIL_HI, 0);
+}
+
+let ry = HORIZON + 1;
+while ry < VIEW_H {
+    let flv = light_level((VIEW_H * 0.5) / (ry - HORIZON));
+    if FLOOR_LO[flv] < 0 { FLOOR_LO[flv] = ry; }
+    FLOOR_HI[flv] = ry + 1;
+    ry += 1;
+}
+ry = 0;
+while ry < HORIZON {
+    let clv = light_level((VIEW_H * 0.5) / (HORIZON - ry));
+    if CEIL_LO[clv] < 0 { CEIL_LO[clv] = ry; }
+    CEIL_HI[clv] = ry + 1;
+    ry += 1;
+}
+for zx in 0..W {
+    push(ZBUF, 0);
+}
+
+// ==== MAIN ====
+window("kyu DOOM", W, H, 3);
+set_fps(60);
+new_game();
+
+let prev = clock();
+let running = true;
+while running {
+    let now = clock();
+    let dt = now - prev;
+    prev = now;
+    if dt > 0.05 { dt = 0.05; }
+    if dt < 0 { dt = 0; }
+    update(dt);
+    render();
+    if key_pressed(KEY_ESC) { running = false; }
+    if !present() { running = false; }
+}

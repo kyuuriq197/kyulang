@@ -1,0 +1,142 @@
+// kyu stage 1 demo: window + framebuffer + keyboard.
+//
+//   Arrows / WASD  move the pad
+//   Space          kick the ball from the pad
+//   Esc            quit (closing the window works too)
+
+window("kyu - stage 1 demo", 320, 200, 3);
+set_fps(60);
+
+let W = 320;
+let H = 200;
+
+let bx = 160;
+let by = 70;
+let vx = 110;
+let vy = 85;
+let R = 10;
+
+let px = 160;
+let py = 170;
+let pad_w = 44;
+let pad_h = 9;
+
+let ball_color = 0xFFC83D;
+let t = 0;
+let prev = clock();
+let running = true;
+
+fn disc(cx, cy, r, color) {
+    let dy = -r;
+    while dy <= r {
+        let half = floor(sqrt(r * r - dy * dy));
+        hline(cx - half, cx + half, cy + dy, color);
+        dy = dy + 1;
+    }
+}
+
+fn backdrop(t) {
+    // Ten bands make a cheap vertical gradient.
+    let band = 0;
+    while band < 10 {
+        let r = 8 + band;
+        let g = 10 + band * 2;
+        let b = 26 + band * 5;
+        rect(0, band * 20, W, 20, r * 65536 + g * 256 + b);
+        band = band + 1;
+    }
+
+    // Twinkling stars.
+    let s = 0;
+    while s < 14 {
+        let sx = (s * 73 + 19) % W;
+        let sy = (s * 37 + 11) % 110;
+        let bright = floor(130 + 100 * sin(t * 2.4 + s * 1.7));
+        pixel(sx, sy, bright * 65536 + bright * 256 + bright);
+        s = s + 1;
+    }
+}
+
+while running {
+    let now = clock();
+    let dt = now - prev;
+    prev = now;
+    if dt > 0.05 {
+        dt = 0.05;
+    }
+    t = t + dt;
+
+    // Input.
+    if key_down(KEY_ESC) {
+        running = false;
+    }
+    let speed = 230;
+    if key_down(KEY_LEFT) || key_down(KEY_A) {
+        px = px - speed * dt;
+    }
+    if key_down(KEY_RIGHT) || key_down(KEY_D) {
+        px = px + speed * dt;
+    }
+    if key_down(KEY_UP) || key_down(KEY_W) {
+        py = py - speed * dt;
+    }
+    if key_down(KEY_DOWN) || key_down(KEY_S) {
+        py = py + speed * dt;
+    }
+    px = max(30, min(W - 30, px));
+    py = max(40, min(H - 16, py));
+
+    if key_pressed(KEY_SPACE) {
+        vx = 170 * cos(t * 3.7);
+        vy = -sqrt(170 * 170 - vx * vx);
+        bx = px;
+        by = py - 18;
+        let pick = floor((t * 3.7) % 3);
+        if pick == 0 {
+            ball_color = 0xFFC83D;
+        } else if pick == 1 {
+            ball_color = 0x6CF0FF;
+        } else {
+            ball_color = 0xFF6B8A;
+        }
+    }
+
+    // Physics.
+    bx = bx + vx * dt;
+    by = by + vy * dt;
+    if bx < R {
+        bx = R;
+        vx = abs(vx);
+    }
+    if bx > W - R {
+        bx = W - R;
+        vx = -abs(vx);
+    }
+    if by < R {
+        by = R;
+        vy = abs(vy);
+    }
+    if by > H - R {
+        by = H - R;
+        vy = -abs(vy);
+    }
+
+    // Draw.
+    backdrop(t);
+
+    rect(px - pad_w / 2 + 2, py - pad_h / 2 + 2, pad_w, pad_h, 0x05070E);
+    rect(px - pad_w / 2, py - pad_h / 2, pad_w, pad_h, 0xE8ECF8);
+    rect(px - 4, py - pad_h / 2, 8, pad_h, 0x5AB0FF);
+
+    let cx = floor(bx);
+    let cy = floor(by);
+    disc(cx, cy, R + 3, 0x2A1A10);
+    disc(cx, cy, R, ball_color);
+    disc(cx - 3, cy - 3, 3, 0xFFF6D8);
+
+    if !present() {
+        running = false;
+    }
+}
+
+print("kyu window demo closed.");

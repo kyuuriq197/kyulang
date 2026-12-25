@@ -1,0 +1,24 @@
+// Hello from kyu!
+fn greet(name) {
+    print("Hello, " + name + "!");
+}
+
+greet("kyu");
+
+// Recursion works too.
+fn factorial(n) {
+    if n <= 1 {
+        return 1;
+    }
+    return n * factorial(n - 1);
+}
+
+print("5! =", factorial(5));
+
+// Blocks have their own scope.
+let x = 1;
+{
+    let x = 10;
+    print("inner x =", x);
+}
+print("outer x =", x);
