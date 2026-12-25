@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Core + project checks (Linux)
+    # Fast ubuntu-latest job: starts within seconds, no macOS queue.
+    # Full Xcode build lives in ios.yml (manual, needs a macOS runner).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          rustc --version
+          cargo --version
+          swiftc --version
+          python3 --version
+
+      - name: Validate Xcode project wiring
+        run: python3 ios/check_project.py
+
+      - name: Add Rust components and iOS targets
+        run: |
+          rustup component add clippy rustfmt
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --all-targets --no-default-features --features mobile -- -D warnings
+
+      - name: Run Rust tests
+        run: |
+          cargo test
+          cargo test --no-default-features --features mobile
+
+      - name: Check Apple targets (Rust core)
+        run: |
+          for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
+            echo "::group::cargo check --target $target"
+            cargo check --lib --no-default-features --features mobile --target "$target"
+            echo "::endgroup::"
+          done
+
+      - name: Check Swift syntax
+        run: |
+          swiftc -parse \
+            ios/KyuDoom/AppDelegate.swift \
+            ios/KyuDoom/GameViewController.swift \
+            ios/KyuDoom/KyuEngine.swift \
+            ios/KyuDoom/TouchControlsView.swift

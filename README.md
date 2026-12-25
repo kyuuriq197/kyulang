@@ -1,6 +1,6 @@
 # kyu
 
-[![iOS](https://github.com/kyuuriq197/kyulang/actions/workflows/ios.yml/badge.svg)](https://github.com/kyuuriq197/kyulang/actions/workflows/ios.yml)
+[![CI](https://github.com/kyuuriq197/kyulang/actions/workflows/ci.yml/badge.svg)](https://github.com/kyuuriq197/kyulang/actions/workflows/ci.yml)
 
 Мой собственный язык программирования с байткод-VM на Rust.
 Цель — написать на нём Doom-подобный шутер (рейкастер) и сыграть.
@@ -238,11 +238,18 @@ open ios/KyuDoom.xcodeproj        # выбрать симулятор/телеф
 умолчанию). Мобильный мост проверяется и на Windows:
 `cargo test --no-default-features --features mobile`.
 
-iOS-сборка автоматически проверяется в GitHub Actions:
-[`.github/workflows/ios.yml`](.github/workflows/ios.yml) на Intel-раннере
-`macos-15-intel` — проверка Xcode, `python3 ios/check_project.py`, тесты ядра,
-сборка приложения под симулятор (универсальный arm64 + x86_64) и устройство
-(без подписи), артефакт `kyu-doom-ios` с `KyuDoom-simulator.zip`.
+CI в GitHub Actions:
+
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) — на каждый push/PR,
+  быстрый `ubuntu-latest` без очередей: `python3 ios/check_project.py`,
+  `cargo fmt --check`, `cargo clippy -D warnings`, тесты десктопа и мобильного
+  моста, `cargo check` под все три Apple-цели и проверка синтаксиса Swift
+  через `swiftc -parse`.
+- [`.github/workflows/ios.yml`](.github/workflows/ios.yml) — полная сборка
+  `KyuDoom.app` в Xcode, запускается вручную (**Actions → iOS Xcode → Run
+  workflow**, можно выбрать `macos-15-intel`, `macos-26-intel` или
+  arm64-раннер): симулятор (универсальный arm64 + x86_64) и устройство без
+  подписи, артефакт `kyu-doom-ios` с `KyuDoom-simulator.zip` и логами.
 
 ## Структура
 
@@ -260,5 +267,6 @@ iOS-сборка автоматически проверяется в GitHub Act
 | `tests/doom.rs` | тесты игры: компиляция `examples/doom.kyu` и headless-прогон геймплея |
 | `tests/mobile.rs` | тесты C ABI мобильного порта (`cargo test --features mobile`) |
 | `ios/` | Xcode-проект `KyuDoom`: Swift/UIKit-обёртка, кнопки, `build_rust.sh`, `check_project.py`, инструкция |
-| `.github/workflows/ios.yml` | CI: проверка связей проекта, тесты ядра, сборка под симулятор и устройство на Intel Mac |
+| `.github/workflows/ci.yml` | быстрый CI на Linux: тесты ядра, clippy, fmt, Apple-цели, `check_project.py`, синтаксис Swift |
+| `.github/workflows/ios.yml` | ручная Xcode-сборка под симулятор и устройство на macOS-раннере |
 | `examples/` | примеры: `hello.kyu`, `fib.kyu`, `fizzbuzz.kyu`, `bounce.kyu`, `doom.kyu` |

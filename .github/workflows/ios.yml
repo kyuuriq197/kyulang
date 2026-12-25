@@ -1,22 +1,30 @@
-name: iOS
+name: iOS Xcode
 
+# Full Xcode build of KyuDoom.app. Starts only when you click
+# "Run workflow" in the Actions tab, because macOS runners can sit in the
+# queue for a long time. Push/PR checks run in ci.yml on ubuntu-latest.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner label"
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-26-intel
+          - macos-15
+          - macos-26
 
 concurrency:
-  group: ios-${{ github.ref }}
+  group: ios-xcode
   cancel-in-progress: true
 
 jobs:
-  ios:
-    name: iOS build (Intel Mac)
-    # Intel runner: Rust cross-compiles for device (arm64) and simulator
-    # (arm64 + x86_64) and lipo produces one universal library for the simulator.
-    runs-on: macos-15-intel
-    timeout-minutes: 30
+  xcode:
+    name: Xcode build (${{ inputs.runner }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,14 +47,8 @@ jobs:
           python3 ios/check_project.py
           xcodebuild -list -project ios/KyuDoom.xcodeproj
 
-      - name: Run Core tests
-        run: |
-          set -euo pipefail
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-          cargo test
-          cargo test --no-default-features --features mobile
-          rustup component add clippy
-          cargo clippy --all-targets -- -D warnings
+      - name: Add Rust iOS targets
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 
       - name: Build iOS Simulator app
         run: |

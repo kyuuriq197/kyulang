@@ -70,21 +70,30 @@ PLATFORM_NAME=iphoneos bash ios/build_rust.sh            # устройство 
 
 ## Сборка в GitHub Actions
 
-Workflow `.github/workflows/ios.yml` запускается на каждый push в `main` и
-вручную (**Actions → iOS → Run workflow**) на Intel-раннере `macos-15-intel`
-(там есть Xcode и обе платформы iOS SDK):
+Быстрые проверки — workflow **CI** (`.github/workflows/ci.yml`) на каждом
+push/PR. Он идёт на `ubuntu-latest`, запускается за секунды и не зависит от
+медленных macOS-раннеров:
+
+- `python3 ios/check_project.py` — связи Xcode-проекта;
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`;
+- `cargo test` (десктоп) и `cargo test --no-default-features --features mobile`;
+- `cargo check` Rust-ядра под `aarch64-apple-ios`, `aarch64-apple-ios-sim`,
+  `x86_64-apple-ios`;
+- `swiftc -parse` для всех Swift-файлов (синтаксис, без iOS SDK).
+
+Полная сборка `.app` в Xcode — workflow **iOS Xcode**
+(`.github/workflows/ios.yml`), только вручную: **Actions → iOS Xcode → Run
+workflow**, можно выбрать раннер (`macos-15-intel`, `macos-26-intel`,
+`macos-15`, `macos-26`). macOS-раннеры GitHub иногда стоят в очереди по
+10+ минут, поэтому на каждый push их не запускаем. Шаги:
 
 1. **Check Xcode availability** — версии Xcode, SDK и Rust.
-2. **Validate Xcode project wiring** — `plutil -lint` для `Info.plist`,
-   `python3 ios/check_project.py` (сверяет `project.pbxproj`, схему, C ABI,
-   коды кнопок и `build_rust.sh`) и `xcodebuild -list`.
-3. **Run Core tests** — `cargo test` (десктоп), `cargo test --no-default-features
-   --features mobile` и `cargo clippy --all-targets -- -D warnings`.
-4. **Build iOS Simulator app** — `xcodebuild` для универсального симулятора
-   (arm64 + x86_64), Rust-ядро собирается build phase через `build_rust.sh`.
-5. **Build iOS device app (unsigned)** — `xcodebuild -sdk iphoneos` без подписи.
-6. В артефакт `kyu-doom-ios` попадают `KyuDoom-simulator.zip` (готовый
-   `.app` для симулятора) и логи сборки.
+2. **Validate Xcode project wiring** — `plutil -lint`, `check_project.py`,
+   `xcodebuild -list`.
+3. **Build iOS Simulator app** — универсальный симулятор (arm64 + x86_64),
+   Rust-ядро собирается build phase через `build_rust.sh`.
+4. **Build iOS device app (unsigned)** — `xcodebuild -sdk iphoneos` без подписи.
+5. Артефакт `kyu-doom-ios`: `KyuDoom-simulator.zip` и логи сборки.
 
 Проверить связи проекта локально (работает на любой ОС с Python 3):
 
@@ -149,6 +158,7 @@ python3 ios/check_project.py
   для всех трёх целей — статические библиотеки собираются, в `libkyulang.a`
   для устройства присутствуют все символы `kyu_app_*`.
 - `python3 ios/check_project.py` — статическая проверка связей Xcode-проекта.
-- Полная сборка Swift-кода и Xcode-проекта идёт в GitHub Actions
-  (`.github/workflows/ios.yml`, раннер `macos-15-intel`) — смотри лог
-  workflow **iOS** и артефакт `kyu-doom-ios`.
+- Синтаксис Swift-файлов проверяется в CI через `swiftc -parse` (Linux).
+- Полная сборка Swift-кода и Xcode-проекта — вручную в workflow
+  **iOS Xcode** (`.github/workflows/ios.yml`, macOS-раннер); результат —
+  в логе и артефакте `kyu-doom-ios`.
