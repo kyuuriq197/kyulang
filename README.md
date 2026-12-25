@@ -1,6 +1,7 @@
 # kyu
 
 [![CI](https://github.com/kyuuriq197/kyulang/actions/workflows/ci.yml/badge.svg)](https://github.com/kyuuriq197/kyulang/actions/workflows/ci.yml)
+[![iOS](https://github.com/kyuuriq197/kyulang/actions/workflows/ios.yml/badge.svg)](https://github.com/kyuuriq197/kyulang/actions/workflows/ios.yml)
 
 Мой собственный язык программирования с байткод-VM на Rust.
 Цель — написать на нём Doom-подобный шутер (рейкастер) и сыграть.
@@ -245,11 +246,12 @@ CI в GitHub Actions:
   `cargo fmt --check`, `cargo clippy -D warnings`, тесты десктопа и мобильного
   моста, `cargo check` под все три Apple-цели и проверка синтаксиса Swift
   через `swiftc -parse`.
-- [`.github/workflows/ios.yml`](.github/workflows/ios.yml) — полная сборка
-  `KyuDoom.app` в Xcode, запускается вручную (**Actions → iOS Xcode → Run
-  workflow**, можно выбрать `macos-15-intel`, `macos-26-intel` или
-  arm64-раннер): симулятор (универсальный arm64 + x86_64) и устройство без
-  подписи, артефакт `kyu-doom-ios` с `KyuDoom-simulator.zip` и логами.
+- [`.github/workflows/ios.yml`](.github/workflows/ios.yml) — на каждый push/PR
+  и вручную, Intel-раннер `macos-15-intel`: job `core-tests` (Xcode, проверка
+  связей проекта, тесты Rust, сборка под iOS Simulator) и job `unsigned-ipa`
+  (сборка под устройство без подписи + артефакт `kyudoom-unsigned-ipa`).
+  macOS-раннеры GitHub иногда стоят в очереди, но на результат Linux-CI это не
+  влияет.
 
 ## Структура
 
@@ -268,5 +270,5 @@ CI в GitHub Actions:
 | `tests/mobile.rs` | тесты C ABI мобильного порта (`cargo test --features mobile`) |
 | `ios/` | Xcode-проект `KyuDoom`: Swift/UIKit-обёртка, кнопки, `build_rust.sh`, `check_project.py`, инструкция |
 | `.github/workflows/ci.yml` | быстрый CI на Linux: тесты ядра, clippy, fmt, Apple-цели, `check_project.py`, синтаксис Swift |
-| `.github/workflows/ios.yml` | ручная Xcode-сборка под симулятор и устройство на macOS-раннере |
+| `.github/workflows/ios.yml` | Xcode-сборка на `macos-15-intel`: `core-tests` (симулятор) и `unsigned-ipa` (устройство без подписи) |
 | `examples/` | примеры: `hello.kyu`, `fib.kyu`, `fizzbuzz.kyu`, `bounce.kyu`, `doom.kyu` |

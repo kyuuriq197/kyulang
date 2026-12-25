@@ -81,19 +81,24 @@ push/PR. Он идёт на `ubuntu-latest`, запускается за сек�
   `x86_64-apple-ios`;
 - `swiftc -parse` для всех Swift-файлов (синтаксис, без iOS SDK).
 
-Полная сборка `.app` в Xcode — workflow **iOS Xcode**
-(`.github/workflows/ios.yml`), только вручную: **Actions → iOS Xcode → Run
-workflow**, можно выбрать раннер (`macos-15-intel`, `macos-26-intel`,
-`macos-15`, `macos-26`). macOS-раннеры GitHub иногда стоят в очереди по
-10+ минут, поэтому на каждый push их не запускаем. Шаги:
+Полная сборка `.app` в Xcode — workflow **iOS** (`.github/workflows/ios.yml`)
+на `macos-15-intel`, запускается на push, PR и вручную:
 
-1. **Check Xcode availability** — версии Xcode, SDK и Rust.
-2. **Validate Xcode project wiring** — `plutil -lint`, `check_project.py`,
-   `xcodebuild -list`.
-3. **Build iOS Simulator app** — универсальный симулятор (arm64 + x86_64),
-   Rust-ядро собирается build phase через `build_rust.sh`.
-4. **Build iOS device app (unsigned)** — `xcodebuild -sdk iphoneos` без подписи.
-5. Артефакт `kyu-doom-ios`: `KyuDoom-simulator.zip` и логи сборки.
+- job **`core-tests`**:
+  1. **Check Xcode availability** — `xcodebuild -version`;
+  2. **Validate Xcode project wiring** — `python3 ios/check_project.py`;
+  3. **Run Core tests** — `rustup target add ...`, `cargo test` (десктоп) и
+     `cargo test --no-default-features --features mobile`;
+  4. **Build iOS Simulator app** — `xcodebuild -sdk iphonesimulator
+     -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO`;
+     Rust-ядро собирается build phase через `build_rust.sh`.
+- job **`unsigned-ipa`** (после `core-tests`, на push/ручном запуске):
+  **Build unsigned iOS device app** (`xcodebuild -configuration Release
+  -sdk iphoneos`, без подписи), **Package unsigned IPA** и артефакт
+  `kyudoom-unsigned-ipa` (`KyuDoom-unsigned.ipa`, хранится 7 дней).
+
+macOS-раннеры GitHub иногда стоят в очереди по 10+ минут — в это время
+результат `CI` на Linux уже готов.
 
 Проверить связи проекта локально (работает на любой ОС с Python 3):
 
@@ -159,6 +164,6 @@ python3 ios/check_project.py
   для устройства присутствуют все символы `kyu_app_*`.
 - `python3 ios/check_project.py` — статическая проверка связей Xcode-проекта.
 - Синтаксис Swift-файлов проверяется в CI через `swiftc -parse` (Linux).
-- Полная сборка Swift-кода и Xcode-проекта — вручную в workflow
-  **iOS Xcode** (`.github/workflows/ios.yml`, macOS-раннер); результат —
-  в логе и артефакте `kyu-doom-ios`.
+- Полная сборка Swift-кода и Xcode-проекта — в workflow **iOS**
+  (`.github/workflows/ios.yml`, раннер `macos-15-intel`); результат — в логе
+  job'ов `core-tests` / `unsigned-ipa` и в артефакте `kyudoom-unsigned-ipa`.

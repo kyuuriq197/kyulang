@@ -1,100 +1,62 @@
-name: iOS Xcode
+name: iOS
 
-# Full Xcode build of KyuDoom.app. Starts only when you click
-# "Run workflow" in the Actions tab, because macOS runners can sit in the
-# queue for a long time. Push/PR checks run in ci.yml on ubuntu-latest.
 on:
+  push:
+  pull_request:
   workflow_dispatch:
-    inputs:
-      runner:
-        description: "macOS runner label"
-        type: choice
-        default: macos-15-intel
-        options:
-          - macos-15-intel
-          - macos-26-intel
-          - macos-15
-          - macos-26
-
-concurrency:
-  group: ios-xcode
-  cancel-in-progress: true
 
 jobs:
-  xcode:
-    name: Xcode build (${{ inputs.runner }})
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 40
+  core-tests:
+    runs-on: macos-15-intel
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Check Xcode availability
-        run: |
-          set -euo pipefail
-          uname -m
-          sw_vers
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
-          xcrun --sdk iphonesimulator --show-sdk-path
-          rustc --version
-          cargo --version
-
+        run: xcodebuild -version
       - name: Validate Xcode project wiring
+        run: python3 ios/check_project.py
+      - name: Run Core tests
         run: |
-          set -euo pipefail
-          plutil -lint ios/KyuDoom/Info.plist
-          python3 ios/check_project.py
-          xcodebuild -list -project ios/KyuDoom.xcodeproj
-
-      - name: Add Rust iOS targets
-        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          cargo test
+          cargo test --no-default-features --features mobile
       - name: Build iOS Simulator app
-        run: |
-          set -o pipefail
-          xcodebuild \
-            -project ios/KyuDoom.xcodeproj \
-            -scheme KyuDoom \
-            -configuration Debug \
-            -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build/DerivedData \
-            ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            build 2>&1 | tee build-simulator.log
+        run: >-
+          xcodebuild
+          -project ios/KyuDoom.xcodeproj
+          -scheme KyuDoom
+          -sdk iphonesimulator
+          -destination 'generic/platform=iOS Simulator'
+          CODE_SIGNING_ALLOWED=NO
+          build
 
-      - name: Build iOS device app (unsigned)
+  unsigned-ipa:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: core-tests
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build unsigned iOS device app
+        run: >-
+          xcodebuild
+          -project ios/KyuDoom.xcodeproj
+          -scheme KyuDoom
+          -configuration Release
+          -sdk iphoneos
+          -destination 'generic/platform=iOS'
+          -derivedDataPath "$RUNNER_TEMP/KyuDoomDerivedData"
+          CODE_SIGNING_ALLOWED=NO
+          CODE_SIGNING_REQUIRED=NO
+          build
+      - name: Package unsigned IPA
         run: |
-          set -o pipefail
-          xcodebuild \
-            -project ios/KyuDoom.xcodeproj \
-            -scheme KyuDoom \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            build 2>&1 | tee build-device.log
-
-      - name: Package artifacts
-        if: success()
-        run: |
-          set -euo pipefail
-          mkdir -p build/artifacts
-          ditto -c -k --sequesterRsrc --keepParent \
-            build/DerivedData/Build/Products/Debug-iphonesimulator/KyuDoom.app \
-            build/artifacts/KyuDoom-simulator.zip
-          lipo -info ios/Libs/iphonesimulator/libkyulang.a
-          lipo -info ios/Libs/iphoneos/libkyulang.a
-
-      - name: Upload artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
+          mkdir -p "$RUNNER_TEMP/KyuDoomIPA/Payload"
+          cp -R "$RUNNER_TEMP/KyuDoomDerivedData/Build/Products/Release-iphoneos/KyuDoom.app" \
+            "$RUNNER_TEMP/KyuDoomIPA/Payload/KyuDoom.app"
+          cd "$RUNNER_TEMP/KyuDoomIPA"
+          /usr/bin/zip -qr "$RUNNER_TEMP/KyuDoom-unsigned.ipa" Payload
+      - uses: actions/upload-artifact@v4
         with:
-          name: kyu-doom-ios
-          path: |
-            build/artifacts/KyuDoom-simulator.zip
-            build-simulator.log
-            build-device.log
-          if-no-files-found: ignore
+          name: kyudoom-unsigned-ipa
+          path: ${{ runner.temp }}/KyuDoom-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
